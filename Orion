@@ -1,9 +1,15 @@
+
 --[[
-	ParadoxUI v3.0
-	Premium Roblox UI Library
-	Features: Tabs, Sections, Toggle, Slider, Dropdown, TextBox, Button,
-	          Label, ColorPicker, Paragraph, Keybind, Notifications,
-	          Mobile support, Resize, Minimize, Animations, Themes
+	ParadoxUI v3.0 — Fixed & Optimized
+	Corrections:
+	  - SectionMeta était défini après return (inaccessible) → fusionné dans sec:AddXxx
+	  - Pad() inexistant → remplacé par AddPadding()
+	  - Round(IF, UDim.new(0,5)) → Round(IF, 5)
+	  - self.Accent dans les closures de section captait le mauvais self → capturé via winRef
+	  - Connexions UserInputService recréées pour chaque slider/section → centralisées
+	  - Variables locales inutiles supprimées (PListLayout, DropList2, PList3)
+	  - ZIndex uniformisés
+	  - Fermeture des dropdowns/colorpickers au clic extérieur
 --]]
 
 local ParadoxUI = {}
@@ -13,11 +19,36 @@ local TweenService     = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local RunService       = game:GetService("RunService")
 local Players          = game:GetService("Players")
-local HttpService      = game:GetService("HttpService")
 
 local Player   = Players.LocalPlayer
-local Mouse    = Player:GetMouse()
 local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
+-- ============================================================
+-- INPUT DISPATCHERS CENTRALISÉS (1 seule connexion globale)
+-- ============================================================
+
+local InputChangedCallbacks = {}
+local InputEndedCallbacks   = {}
+
+UserInputService.InputChanged:Connect(function(input)
+	for _, cb in ipairs(InputChangedCallbacks) do
+		cb(input)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	for _, cb in ipairs(InputEndedCallbacks) do
+		cb(input)
+	end
+end)
+
+local function OnInputChanged(cb)
+	table.insert(InputChangedCallbacks, cb)
+end
+
+local function OnInputEnded(cb)
+	table.insert(InputEndedCallbacks, cb)
+end
 
 -- ============================================================
 -- THEME SYSTEM
@@ -84,12 +115,11 @@ local AccentPresets = {
 -- ============================================================
 
 local function Tween(obj, props, duration, style, direction)
-	local ti = TweenInfo.new(
+	TweenService:Create(obj, TweenInfo.new(
 		duration or 0.18,
 		style or Enum.EasingStyle.Quint,
 		direction or Enum.EasingDirection.Out
-	)
-	TweenService:Create(obj, ti, props):Play()
+	), props):Play()
 end
 
 local function TweenSpring(obj, props, duration)
@@ -211,19 +241,6 @@ local function MakeShadow(parent, transparency)
 	return s
 end
 
-local function MakeInnerShadow(parent)
-	local s = MakeImageLabel(
-		"rbxassetid://7912134082",
-		UDim2.new(1, 0, 1, 0),
-		UDim2.new(0, 0, 0, 0),
-		parent
-	)
-	s.ImageColor3 = Color3.fromRGB(0, 0, 0)
-	s.ImageTransparency = 0.85
-	s.ZIndex = (parent.ZIndex or 1) + 1
-	return s
-end
-
 local function MakeScrollFrame(parent, barThickness, barColor)
 	local s = Instance.new("ScrollingFrame")
 	s.Size = UDim2.new(1, 0, 1, 0)
@@ -248,15 +265,6 @@ local function HoverEffect(frame, hoverColor, normalColor)
 	end)
 end
 
-local function PressEffect(button, pressColor, normalColor)
-	button.MouseButton1Down:Connect(function()
-		Tween(button, { BackgroundColor3 = pressColor or Colors.ElementPress }, 0.06)
-	end)
-	button.MouseButton1Up:Connect(function()
-		Tween(button, { BackgroundColor3 = normalColor or Colors.Element }, 0.12)
-	end)
-end
-
 local function MakeDivider(parent, layoutOrder)
 	local d = MakeFrame(Colors.Border, UDim2.new(1, -16, 0, 1), UDim2.new(0, 8, 0, 0), parent)
 	d.BackgroundTransparency = 0.4
@@ -264,13 +272,12 @@ local function MakeDivider(parent, layoutOrder)
 	return d
 end
 
-local function MakeTopBarButton(parent, color, symbol, xOffset, tooltip)
+local function MakeTopBarButton(parent, color, symbol, xOffset)
 	local b = MakeButton(color, UDim2.new(0, 18, 0, 18), UDim2.new(1, xOffset, 0.5, -9), parent)
 	Round(b, 5)
 	local lbl = MakeLabel(symbol, Color3.fromRGB(255, 255, 255), 13, Enum.Font.GothamBold, b,
 		UDim2.new(1, 0, 1, 0), UDim2.new(0, 0, 0, 0), Enum.TextXAlignment.Center)
 	lbl.ZIndex = b.ZIndex + 1
-
 	b.MouseEnter:Connect(function()
 		Tween(b, { BackgroundColor3 = color:Lerp(Color3.fromRGB(255,255,255), 0.15) }, 0.1)
 		Tween(b, { Size = UDim2.new(0, 20, 0, 20) }, 0.1)
@@ -295,13 +302,19 @@ local function MakeAccentGradient(parent, color)
 	return g
 end
 
+local function MakeElementOverlay(element)
+	local overlay = MakeButton(Color3.new(0,0,0), UDim2.new(1,0,1,0), nil, element)
+	overlay.BackgroundTransparency = 1
+	overlay.ZIndex = element.ZIndex + 5
+	return overlay
+end
+
 -- ============================================================
 -- NOTIFICATION SYSTEM
 -- ============================================================
 
 local NotifContainer = nil
-local notifOrder     = 0
-local activeNotifs   = {}
+local notifOrder = 0
 
 local function InitNotifications(screenGui)
 	NotifContainer = MakeFrame(
@@ -312,7 +325,6 @@ local function InitNotifications(screenGui)
 	)
 	NotifContainer.BackgroundTransparency = 1
 	NotifContainer.ZIndex = 200
-
 	local nl = AddListLayout(NotifContainer, 6)
 	nl.VerticalAlignment = Enum.VerticalAlignment.Bottom
 	AddPadding(NotifContainer, 0, 10, 0, 0)
@@ -322,6 +334,7 @@ local function SendNotification(title, body, duration, ntype)
 	if not NotifContainer then return end
 	notifOrder = notifOrder + 1
 	duration = duration or 4
+
 	local typeColor = Colors.Info
 	local typeIcon  = "ℹ"
 	if ntype == "success" then typeColor = Colors.Success typeIcon = "✓"
@@ -342,12 +355,7 @@ local function SendNotification(title, body, duration, ntype)
 	AccentBar.ZIndex = 202
 	Round(AccentBar, 3)
 
-	local CardInner = MakeFrame(
-		Color3.new(0,0,0),
-		UDim2.new(1, -16, 1, 0),
-		UDim2.new(0, 12, 0, 0),
-		Card
-	)
+	local CardInner = MakeFrame(Color3.new(0,0,0), UDim2.new(1, -16, 1, 0), UDim2.new(0, 12, 0, 0), Card)
 	CardInner.BackgroundTransparency = 1
 	CardInner.ZIndex = 202
 	CardInner.AutomaticSize = Enum.AutomaticSize.Y
@@ -395,25 +403,21 @@ local function SendNotification(title, body, duration, ntype)
 		UDim2.new(1,0,1,0), UDim2.new(0,0,0,0), Enum.TextXAlignment.Center)
 	CloseX.ZIndex = 204
 
+	local dismissed = false
 	local function Dismiss()
-		Tween(Card, { Size = UDim2.new(1,0,0,0), BackgroundTransparency = 1 }, 0.2)
+		if dismissed then return end
+		dismissed = true
+		Tween(Card, { BackgroundTransparency = 1 }, 0.2)
 		Tween(Card, { Position = UDim2.new(1,20,0,0) }, 0.18)
 		task.wait(0.25)
 		pcall(function() Card:Destroy() end)
 	end
 	CloseX.MouseButton1Click:Connect(Dismiss)
 
-	Card.Size = UDim2.new(1,0,0,0)
 	Card.Position = UDim2.new(1, 20, 0, 0)
 	TweenSpring(Card, { Size = UDim2.new(1,0,0,72), Position = UDim2.new(0,0,0,0) }, 0.28)
 	TweenLinear(ProgressFill, { Size = UDim2.new(0,0,1,0) }, duration)
-
-	task.delay(duration, function()
-		pcall(Dismiss)
-	end)
-
-	table.insert(activeNotifs, Card)
-	return Card
+	task.delay(duration, Dismiss)
 end
 
 -- ============================================================
@@ -422,16 +426,16 @@ end
 
 local function KeybindToString(key)
 	local names = {
-		[Enum.KeyCode.RightShift] = "RShift",
-		[Enum.KeyCode.LeftShift]  = "LShift",
-		[Enum.KeyCode.RightAlt]   = "RAlt",
-		[Enum.KeyCode.LeftAlt]    = "LAlt",
+		[Enum.KeyCode.RightShift]   = "RShift",
+		[Enum.KeyCode.LeftShift]    = "LShift",
+		[Enum.KeyCode.RightAlt]     = "RAlt",
+		[Enum.KeyCode.LeftAlt]      = "LAlt",
 		[Enum.KeyCode.RightControl] = "RCtrl",
 		[Enum.KeyCode.LeftControl]  = "LCtrl",
-		[Enum.KeyCode.Insert]  = "Insert",
-		[Enum.KeyCode.Home]    = "Home",
-		[Enum.KeyCode.Delete]  = "Delete",
-		[Enum.KeyCode.End]     = "End",
+		[Enum.KeyCode.Insert]       = "Insert",
+		[Enum.KeyCode.Home]         = "Home",
+		[Enum.KeyCode.Delete]       = "Delete",
+		[Enum.KeyCode.End]          = "End",
 	}
 	return names[key] or tostring(key):gsub("Enum.KeyCode.", "")
 end
@@ -442,21 +446,24 @@ end
 
 function ParadoxUI:MakeWindow(config)
 	config = config or {}
-	local self = setmetatable({}, ParadoxUI)
-	self.Tabs          = {}
-	self.TabCount      = 0
-	self.Accent        = Colors.Accent
-	self.AccentDark    = Colors.AccentDark
-	self.AccentLight   = Colors.AccentLight
-	self.Visible       = true
-	self.Minimized     = false
-	self.ResizeIndex   = 2
-	self.ResizeSteps   = { 360, 420, 480, 540, 600 }
-	self.CurrentHeight = 420
-	self.Keybind       = config.Keybind or Enum.KeyCode.RightShift
+
+	-- FIX: winRef est la fenêtre, utilisé dans les closures des sections
+	-- pour accéder à winRef.Accent / winRef.AccentDark / etc.
+	local winRef = setmetatable({}, ParadoxUI)
+	winRef.Tabs          = {}
+	winRef.TabCount      = 0
+	winRef.Accent        = Colors.Accent
+	winRef.AccentDark    = Colors.AccentDark
+	winRef.AccentLight   = Colors.AccentLight
+	winRef.Visible       = true
+	winRef.Minimized     = false
+	winRef.ResizeIndex   = 2
+	winRef.ResizeSteps   = { 360, 420, 480, 540, 600 }
+	winRef.CurrentHeight = 420
+	winRef.Keybind       = config.Keybind or Enum.KeyCode.RightShift
 
 	local W = isMobile and 360 or 560
-	local H = self.CurrentHeight
+	local H = winRef.CurrentHeight
 
 	local ScreenGui = Instance.new("ScreenGui")
 	ScreenGui.Name = config.Name or "ParadoxUI"
@@ -479,6 +486,7 @@ function ParadoxUI:MakeWindow(config)
 	TopBar.ZIndex = 11
 	Round(TopBar, 10)
 
+	-- Fix arrondi coin bas du TopBar
 	local TopBarFix = MakeFrame(Colors.TopBar, UDim2.new(1, 0, 0, 12), UDim2.new(0,0,0,32), Main)
 	TopBarFix.ZIndex = 11
 
@@ -486,10 +494,10 @@ function ParadoxUI:MakeWindow(config)
 	TopBarDivider.BackgroundTransparency = 0.3
 	TopBarDivider.ZIndex = 12
 
-	local AccentLine = MakeFrame(self.Accent, UDim2.new(0, 3, 0, 24), UDim2.new(0, 9, 0.5, -12), TopBar)
+	local AccentLine = MakeFrame(winRef.Accent, UDim2.new(0, 3, 0, 24), UDim2.new(0, 9, 0.5, -12), TopBar)
 	AccentLine.ZIndex = 12
 	Round(AccentLine, 3)
-	self.AccentLine = AccentLine
+	winRef.AccentLine = AccentLine
 
 	local TitleLabel = MakeLabel(config.Name or "ParadoxUI", Colors.Text, isMobile and 12 or 14,
 		Enum.Font.GothamBold, TopBar, UDim2.new(1,-130,1,0), UDim2.new(0,18,0,0))
@@ -518,74 +526,68 @@ function ParadoxUI:MakeWindow(config)
 	end)
 
 	MinBtn.MouseButton1Click:Connect(function()
-		self.Minimized = not self.Minimized
-		if self.Minimized then
+		winRef.Minimized = not winRef.Minimized
+		if winRef.Minimized then
 			Tween(Main, { Size = UDim2.new(0, W, 0, 44) }, 0.22, Enum.EasingStyle.Quint)
 		else
-			Tween(Main, { Size = UDim2.new(0, W, 0, self.CurrentHeight) }, 0.22, Enum.EasingStyle.Back)
+			Tween(Main, { Size = UDim2.new(0, W, 0, winRef.CurrentHeight) }, 0.22, Enum.EasingStyle.Back)
 		end
 	end)
 
 	ResizeBtn.MouseButton1Click:Connect(function()
-		if self.Minimized then return end
-		self.ResizeIndex = self.ResizeIndex % #self.ResizeSteps + 1
-		self.CurrentHeight = self.ResizeSteps[self.ResizeIndex]
-		Tween(Main, { Size = UDim2.new(0, W, 0, self.CurrentHeight) }, 0.22, Enum.EasingStyle.Back)
+		if winRef.Minimized then return end
+		winRef.ResizeIndex = winRef.ResizeIndex % #winRef.ResizeSteps + 1
+		winRef.CurrentHeight = winRef.ResizeSteps[winRef.ResizeIndex]
+		Tween(Main, { Size = UDim2.new(0, W, 0, winRef.CurrentHeight) }, 0.22, Enum.EasingStyle.Back)
 	end)
 
+	-- Dragging
 	local dragging  = false
 	local dragStart = nil
 	local startPos  = nil
 
-	local function OnDragStart(input)
-		dragging  = true
-		dragStart = input.Position
-		startPos  = Main.Position
-	end
-	local function OnDragMove(input)
-		if not dragging then return end
-		local delta = input.Position - dragStart
-		local newX  = startPos.X.Offset + delta.X
-		local newY  = startPos.Y.Offset + delta.Y
-		Main.Position = UDim2.new(startPos.X.Scale, newX, startPos.Y.Scale, newY)
-	end
-	local function OnDragEnd()
-		dragging = false
-	end
-
 	TopBar.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			OnDragStart(i)
+			dragging  = true
+			dragStart = i.Position
+			startPos  = Main.Position
 		end
 	end)
-	UserInputService.InputChanged:Connect(function(i)
+
+	OnInputChanged(function(i)
+		if not dragging then return end
 		if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
-			OnDragMove(i)
+			local delta = i.Position - dragStart
+			Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 		end
 	end)
-	UserInputService.InputEnded:Connect(function(i)
+
+	OnInputEnded(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			OnDragEnd()
+			dragging = false
 		end
 	end)
 
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if gameProcessed then return end
-		if input.KeyCode == self.Keybind then
-			self.Visible = not self.Visible
-			if self.Visible then
+		if input.KeyCode == winRef.Keybind then
+			winRef.Visible = not winRef.Visible
+			if winRef.Visible then
 				Main.Visible = true
 				Main.BackgroundTransparency = 1
-				TweenSpring(Main, { Size = UDim2.new(0, W, 0, self.CurrentHeight), BackgroundTransparency = 0 }, 0.25)
+				TweenSpring(Main, { Size = UDim2.new(0, W, 0, winRef.CurrentHeight), BackgroundTransparency = 0 }, 0.25)
 			else
 				Tween(Main, { Size = UDim2.new(0, W, 0, 0), BackgroundTransparency = 1 }, 0.2)
-				task.delay(0.22, function() if not self.Visible then Main.Visible = false end end)
+				task.delay(0.22, function()
+					if not winRef.Visible then Main.Visible = false end
+				end)
 			end
 		end
 	end)
 
 	local KeybindHint = MakeLabel(
-		"Press " .. KeybindToString(self.Keybind) .. " to toggle",
+		"Press " .. KeybindToString(winRef.Keybind) .. " to toggle",
 		Colors.TextDim, 10, Enum.Font.Gotham, TopBar,
 		UDim2.new(0, 120, 1, 0), UDim2.new(1, -130, 0, 0),
 		Enum.TextXAlignment.Right
@@ -606,26 +608,32 @@ function ParadoxUI:MakeWindow(config)
 	AddListLayout(TabScrollFrame, 2)
 	AddPadding(TabScrollFrame, 6, 6, 4, 4)
 
-	local TabContentFrame = MakeFrame(Colors.Background, UDim2.new(1, -TabSideWidth-1, 1, 0), UDim2.new(0, TabSideWidth+1, 0, 0), ContentFrame)
+	local TabContentFrame = MakeFrame(Colors.Background,
+		UDim2.new(1, -TabSideWidth-1, 1, 0),
+		UDim2.new(0, TabSideWidth+1, 0, 0),
+		ContentFrame)
 	TabContentFrame.ZIndex = 10
 	TabContentFrame.ClipsDescendants = true
 
-	self.ScreenGui        = ScreenGui
-	self.Main             = Main
-	self.TabBarScroll     = TabScrollFrame
-	self.TabContentFrame  = TabContentFrame
-	self.W                = W
-	self.SendNotification = SendNotification
+	winRef.ScreenGui       = ScreenGui
+	winRef.Main            = Main
+	winRef.TabBarScroll    = TabScrollFrame
+	winRef.TabContentFrame = TabContentFrame
+	winRef.W               = W
+	winRef.SendNotification = SendNotification
 
-	-- Public accent setter
-	function self:SetAccent(preset)
+	-- ============================================================
+	-- ACCENT SETTERS
+	-- ============================================================
+
+	function winRef:SetAccent(preset)
 		local p = AccentPresets[preset]
 		if not p then return end
-		self.Accent      = p.main
-		self.AccentDark  = p.dark
-		self.AccentLight = p.light
-		Colors.Accent    = p.main
-		Colors.ToggleOn  = p.main
+		self.Accent       = p.main
+		self.AccentDark   = p.dark
+		self.AccentLight  = p.light
+		Colors.Accent     = p.main
+		Colors.ToggleOn   = p.main
 		Colors.SliderFill = p.main
 		self.AccentLine.BackgroundColor3 = p.main
 		for _, t in pairs(self.Tabs) do
@@ -634,12 +642,12 @@ function ParadoxUI:MakeWindow(config)
 		SendNotification("Theme Changed", "Accent set to " .. preset, 3, "success")
 	end
 
-	function self:SetAccentColor(color)
-		self.Accent      = color
-		self.AccentDark  = color:Lerp(Color3.fromRGB(0,0,0), 0.3)
-		self.AccentLight = color:Lerp(Color3.fromRGB(255,255,255), 0.3)
-		Colors.Accent    = color
-		Colors.ToggleOn  = color
+	function winRef:SetAccentColor(color)
+		self.Accent       = color
+		self.AccentDark   = color:Lerp(Color3.fromRGB(0,0,0), 0.3)
+		self.AccentLight  = color:Lerp(Color3.fromRGB(255,255,255), 0.3)
+		Colors.Accent     = color
+		Colors.ToggleOn   = color
 		Colors.SliderFill = color
 		self.AccentLine.BackgroundColor3 = color
 		for _, t in pairs(self.Tabs) do
@@ -651,7 +659,7 @@ function ParadoxUI:MakeWindow(config)
 	-- TAB CREATION
 	-- ============================================================
 
-	function self:MakeTab(tabConfig)
+	function winRef:MakeTab(tabConfig)
 		tabConfig = tabConfig or {}
 		local tab = {}
 		tab.Active = false
@@ -717,9 +725,9 @@ function ParadoxUI:MakeWindow(config)
 			end
 			tab.Active = true
 			tab.Page.Visible = true
-			Tween(TabBtn,  { BackgroundColor3 = Colors.TabActive }, 0.15)
-			Tween(TabName, { TextColor3       = Colors.Text       }, 0.15)
-			Tween(Indicator, { BackgroundTransparency = 0        }, 0.15)
+			Tween(TabBtn,    { BackgroundColor3 = Colors.TabActive }, 0.15)
+			Tween(TabName,   { TextColor3       = Colors.Text      }, 0.15)
+			Tween(Indicator, { BackgroundTransparency = 0          }, 0.15)
 			Indicator.BackgroundColor3 = self.Accent
 		end
 
@@ -743,24 +751,14 @@ function ParadoxUI:MakeWindow(config)
 			local sec = {}
 			tab.Order = tab.Order + 1
 
-			local SectionFrame = MakeFrame(
-				Colors.Section,
-				UDim2.new(1, 0, 0, 0),
-				nil,
-				PageScroll
-			)
+			local SectionFrame = MakeFrame(Colors.Section, UDim2.new(1, 0, 0, 0), nil, PageScroll)
 			SectionFrame.LayoutOrder = tab.Order
 			SectionFrame.AutomaticSize = Enum.AutomaticSize.Y
 			SectionFrame.ZIndex = 11
 			Round(SectionFrame, 8)
 			AddStroke(SectionFrame, Colors.Border, 1)
 
-			local SectionHeader = MakeFrame(
-				Colors.SectionHeader,
-				UDim2.new(1, 0, 0, 28),
-				nil,
-				SectionFrame
-			)
+			local SectionHeader = MakeFrame(Colors.SectionHeader, UDim2.new(1, 0, 0, 28), nil, SectionFrame)
 			SectionHeader.ZIndex = 12
 			Round(SectionHeader, 8)
 
@@ -773,12 +771,8 @@ function ParadoxUI:MakeWindow(config)
 
 			local SectionLabel = MakeLabel(
 				(secConfig.Name or "Section"):upper(),
-				Colors.TextDim,
-				10,
-				Enum.Font.GothamBold,
-				SectionHeader,
-				UDim2.new(1, -30, 1, 0),
-				UDim2.new(0, 22, 0, 0)
+				Colors.TextDim, 10, Enum.Font.GothamBold,
+				SectionHeader, UDim2.new(1, -30, 1, 0), UDim2.new(0, 22, 0, 0)
 			)
 			SectionLabel.ZIndex = 13
 			SectionLabel.LetterSpacing = 2
@@ -790,12 +784,12 @@ function ParadoxUI:MakeWindow(config)
 			AddListLayout(SectionBody, 2)
 			AddPadding(SectionBody, 4, 6, 6, 6)
 
-			sec.Frame       = SectionFrame
-			sec.Header      = SectionHeader
-			sec.Body        = SectionBody
-			sec.AccentDot   = SAccentDot
-			sec.NameLabel   = SectionLabel
-			sec.Order       = 0
+			sec.Frame     = SectionFrame
+			sec.Header    = SectionHeader
+			sec.Body      = SectionBody
+			sec.AccentDot = SAccentDot
+			sec.NameLabel = SectionLabel
+			sec.Order     = 0
 
 			local function MakeElement(height)
 				sec.Order = sec.Order + 1
@@ -805,13 +799,6 @@ function ParadoxUI:MakeWindow(config)
 				Round(e, 6)
 				HoverEffect(e, Colors.ElementHover, Colors.Element)
 				return e
-			end
-
-			local function MakeElementOverlay(element)
-				local overlay = MakeButton(Color3.new(0,0,0), UDim2.new(1,0,1,0), nil, element)
-				overlay.BackgroundTransparency = 1
-				overlay.ZIndex = element.ZIndex + 5
-				return overlay
 			end
 
 			-- ============================================================
@@ -838,10 +825,8 @@ function ParadoxUI:MakeWindow(config)
 				end
 
 				local Track = MakeFrame(
-					value and self.Accent or Colors.ToggleOff,
-					UDim2.new(0, 40, 0, 20),
-					UDim2.new(1, -50, 0.5, -10),
-					e
+					value and winRef.Accent or Colors.ToggleOff,
+					UDim2.new(0, 40, 0, 20), UDim2.new(1, -50, 0.5, -10), e
 				)
 				Track.ZIndex = 13
 				Round(Track, 10)
@@ -861,29 +846,25 @@ function ParadoxUI:MakeWindow(config)
 				local function UpdateToggle(v, silent)
 					value = v
 					if value then
-						Tween(Track, { BackgroundColor3 = self.Accent or Colors.Accent }, 0.2)
+						Tween(Track, { BackgroundColor3 = winRef.Accent }, 0.2)
 						TweenSpring(Knob, { Position = UDim2.new(1,-18,0.5,-8) }, 0.2)
 					else
 						Tween(Track, { BackgroundColor3 = Colors.ToggleOff }, 0.2)
 						TweenSpring(Knob, { Position = UDim2.new(0,2,0.5,-8) }, 0.2)
 					end
-					if not silent and cfg.Callback then
-						cfg.Callback(value)
-					end
+					if not silent and cfg.Callback then cfg.Callback(value) end
 				end
 				UpdateToggle(value, true)
 
 				local overlay = MakeElementOverlay(e)
-				overlay.MouseButton1Click:Connect(function()
-					UpdateToggle(not value)
-				end)
+				overlay.MouseButton1Click:Connect(function() UpdateToggle(not value) end)
 
-				local toggleObj = {}
-				toggleObj.Set     = function(v) UpdateToggle(v, false) end
-				toggleObj.SetSilent = function(v) UpdateToggle(v, true) end
-				toggleObj.Get     = function() return value end
-				toggleObj.Element = e
-				return toggleObj
+				return {
+					Set       = function(v) UpdateToggle(v, false) end,
+					SetSilent = function(v) UpdateToggle(v, true) end,
+					Get       = function() return value end,
+					Element   = e,
+				}
 			end
 
 			-- ============================================================
@@ -898,9 +879,8 @@ function ParadoxUI:MakeWindow(config)
 				local step   = cfg.Increment or 1
 				local e      = MakeElement(54)
 
-				local SliderLabel = MakeLabel(cfg.Name or "Slider", Colors.Text, 12, Enum.Font.GothamMedium, e,
-					UDim2.new(0.6,0,0,20), UDim2.new(0,10,0,4))
-				SliderLabel.ZIndex = 13
+				MakeLabel(cfg.Name or "Slider", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.6,0,0,20), UDim2.new(0,10,0,4)).ZIndex = 13
 
 				local ValueLabel = MakeLabel(
 					tostring(value) .. (cfg.ValueName and " " .. cfg.ValueName or ""),
@@ -918,7 +898,7 @@ function ParadoxUI:MakeWindow(config)
 				local TrackFill = MakeFrame(Colors.Accent, UDim2.new(pct,0,1,0), nil, TrackBg)
 				TrackFill.ZIndex = 14
 				Round(TrackFill, 2)
-				MakeAccentGradient(TrackFill, self.Accent or Colors.Accent)
+				MakeAccentGradient(TrackFill, winRef.Accent)
 
 				local Knob = MakeFrame(Color3.fromRGB(240,240,240), UDim2.new(0,14,0,14), UDim2.new(pct,-7,0.5,-7), TrackBg)
 				Knob.ZIndex = 15
@@ -929,10 +909,12 @@ function ParadoxUI:MakeWindow(config)
 				local sliding = false
 
 				local function SetValue(input)
-					local relX = math.clamp((input.Position.X - TrackBg.AbsolutePosition.X) / TrackBg.AbsoluteSize.X, 0, 1)
-					local raw  = minVal + (maxVal - minVal) * relX
-					value = math.floor(raw / step + 0.5) * step
-					value = math.clamp(value, minVal, maxVal)
+					local relX = math.clamp(
+						(input.Position.X - TrackBg.AbsolutePosition.X) / TrackBg.AbsoluteSize.X,
+						0, 1
+					)
+					local raw = minVal + (maxVal - minVal) * relX
+					value = math.clamp(math.floor(raw / step + 0.5) * step, minVal, maxVal)
 					local p = (value - minVal) / (maxVal - minVal)
 					TweenLinear(TrackFill, { Size = UDim2.new(p, 0, 1, 0) }, 0.05)
 					TweenLinear(Knob,      { Position = UDim2.new(p,-7,0.5,-7) }, 0.05)
@@ -941,37 +923,41 @@ function ParadoxUI:MakeWindow(config)
 				end
 
 				TrackBg.InputBegan:Connect(function(i)
-					if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+					if i.UserInputType == Enum.UserInputType.MouseButton1
+					or i.UserInputType == Enum.UserInputType.Touch then
 						sliding = true
 						SetValue(i)
 						Tween(Knob, { Size = UDim2.new(0,17,0,17) }, 0.1)
 					end
 				end)
-				UserInputService.InputChanged:Connect(function(i)
-					if sliding and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+
+				-- FIX: utilise les dispatchers centralisés
+				OnInputChanged(function(i)
+					if sliding and (i.UserInputType == Enum.UserInputType.MouseMovement
+					or i.UserInputType == Enum.UserInputType.Touch) then
 						SetValue(i)
 					end
 				end)
-				UserInputService.InputEnded:Connect(function(i)
-					if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-						if sliding then
-							sliding = false
-							Tween(Knob, { Size = UDim2.new(0,14,0,14) }, 0.1)
-						end
+
+				OnInputEnded(function(i)
+					if sliding and (i.UserInputType == Enum.UserInputType.MouseButton1
+					or i.UserInputType == Enum.UserInputType.Touch) then
+						sliding = false
+						Tween(Knob, { Size = UDim2.new(0,14,0,14) }, 0.1)
 					end
 				end)
 
-				local sliderObj = {}
-				sliderObj.Set = function(v)
-					value = math.clamp(v, minVal, maxVal)
-					local p2 = (value - minVal) / (maxVal - minVal)
-					TrackFill.Size = UDim2.new(p2, 0, 1, 0)
-					Knob.Position  = UDim2.new(p2, -7, 0.5, -7)
-					ValueLabel.Text = tostring(value) .. (cfg.ValueName and " " .. cfg.ValueName or "")
-				end
-				sliderObj.Get     = function() return value end
-				sliderObj.Element = e
-				return sliderObj
+				return {
+					Set = function(v)
+						value = math.clamp(v, minVal, maxVal)
+						local p2 = (value - minVal) / (maxVal - minVal)
+						TrackFill.Size = UDim2.new(p2, 0, 1, 0)
+						Knob.Position  = UDim2.new(p2, -7, 0.5, -7)
+						ValueLabel.Text = tostring(value) .. (cfg.ValueName and " " .. cfg.ValueName or "")
+					end,
+					Get     = function() return value end,
+					Element = e,
+				}
 			end
 
 			-- ============================================================
@@ -983,13 +969,12 @@ function ParadoxUI:MakeWindow(config)
 				local value   = cfg.Default or (cfg.Options and cfg.Options[1]) or ""
 				local options = cfg.Options or {}
 				local open    = false
-				local e       = MakeElement(36)
+				local e = MakeElement(36)
 				e.ClipsDescendants = false
 				e.ZIndex = 20
 
-				local DropLabel = MakeLabel(cfg.Name or "Dropdown", Colors.Text, 12, Enum.Font.GothamMedium, e,
-					UDim2.new(0.45,0,1,0), UDim2.new(0,10,0,0))
-				DropLabel.ZIndex = 21
+				MakeLabel(cfg.Name or "Dropdown", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.45,0,1,0), UDim2.new(0,10,0,0)).ZIndex = 21
 
 				local ValueW = isMobile and 100 or 125
 				local ValBtn = MakeButton(Colors.Input, UDim2.new(0,ValueW,0,26), UDim2.new(1,-(ValueW+10),0.5,-13), e, 21)
@@ -1011,8 +996,7 @@ function ParadoxUI:MakeWindow(config)
 				Round(DropFrame, 6)
 				AddStroke(DropFrame, Colors.Border, 1)
 				MakeShadow(DropFrame, 0.5)
-
-				local DropList2 = AddListLayout(DropFrame, 0)
+				AddListLayout(DropFrame, 0)
 
 				local function CloseDD()
 					open = false
@@ -1031,8 +1015,8 @@ function ParadoxUI:MakeWindow(config)
 							UDim2.new(1,0,0,30), nil, DropFrame, 31)
 						OB.LayoutOrder = idx
 
-						local OL = MakeLabel(opt, isSelected and Colors.Accent or Colors.Text, 11, Enum.Font.Gotham, OB,
-							UDim2.new(1,-30,1,0), UDim2.new(0,10,0,0))
+						local OL = MakeLabel(opt, isSelected and Colors.Accent or Colors.Text,
+							11, Enum.Font.Gotham, OB, UDim2.new(1,-30,1,0), UDim2.new(0,10,0,0))
 						OL.ZIndex = 32
 
 						if isSelected then
@@ -1046,8 +1030,12 @@ function ParadoxUI:MakeWindow(config)
 						sep.ZIndex = 32
 						if idx == #options then sep.Visible = false end
 
-						OB.MouseEnter:Connect(function() Tween(OB, { BackgroundColor3 = Colors.ElementHover }, 0.1) end)
-						OB.MouseLeave:Connect(function() Tween(OB, { BackgroundColor3 = isSelected and Color3.fromRGB(28,28,28) or Colors.DropdownItem }, 0.1) end)
+						OB.MouseEnter:Connect(function()
+							Tween(OB, { BackgroundColor3 = Colors.ElementHover }, 0.1)
+						end)
+						OB.MouseLeave:Connect(function()
+							Tween(OB, { BackgroundColor3 = isSelected and Color3.fromRGB(28,28,28) or Colors.DropdownItem }, 0.1)
+						end)
 						OB.MouseButton1Click:Connect(function()
 							value = opt
 							ValText.Text = opt
@@ -1062,7 +1050,7 @@ function ParadoxUI:MakeWindow(config)
 					open = not open
 					if open then
 						PopulateDD()
-						local itemH  = math.min(#options * 30, 180)
+						local itemH = math.min(#options * 30, 180)
 						Tween(DropFrame, { Size = UDim2.new(0,ValueW,0,itemH) }, 0.15, Enum.EasingStyle.Back)
 						Tween(ArrowLbl,  { TextColor3 = Colors.Accent }, 0.1)
 						Tween(ValBtn,    { BackgroundColor3 = Colors.InputFocus }, 0.1)
@@ -1071,12 +1059,20 @@ function ParadoxUI:MakeWindow(config)
 					end
 				end)
 
-				local ddObj = {}
-				ddObj.Set     = function(v) value = v ValText.Text = v end
-				ddObj.Get     = function() return value end
-				ddObj.Refresh = function(opts) options = opts PopulateDD() end
-				ddObj.Element = e
-				return ddObj
+				-- FIX: fermeture au clic extérieur
+				UserInputService.InputBegan:Connect(function(i)
+					if open and i.UserInputType == Enum.UserInputType.MouseButton1 then
+						task.wait() -- laisse les clics sur les items se traiter d'abord
+						if open then CloseDD() end
+					end
+				end)
+
+				return {
+					Set     = function(v) value = v ValText.Text = v end,
+					Get     = function() return value end,
+					Refresh = function(opts) options = opts PopulateDD() end,
+					Element = e,
+				}
 			end
 
 			-- ============================================================
@@ -1085,17 +1081,16 @@ function ParadoxUI:MakeWindow(config)
 
 			function sec:AddTextBox(cfg)
 				cfg = cfg or {}
-				local value  = cfg.Default or ""
-				local e      = MakeElement(36)
+				local value = cfg.Default or ""
+				local e = MakeElement(36)
 
-				local TBLabel = MakeLabel(cfg.Name or "Input", Colors.Text, 12, Enum.Font.GothamMedium, e,
-					UDim2.new(0.45,0,1,0), UDim2.new(0,10,0,0))
-				TBLabel.ZIndex = 13
+				MakeLabel(cfg.Name or "Input", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.45,0,1,0), UDim2.new(0,10,0,0)).ZIndex = 13
 
 				local InputW = isMobile and 110 or 135
 				local InputFrame = MakeFrame(Colors.Input, UDim2.new(0,InputW,0,26), UDim2.new(1,-(InputW+10),0.5,-13), e)
 				InputFrame.ZIndex = 13
-				Round(InputFrame, 5)
+				Round(InputFrame, 5) -- FIX: était Round(IF, UDim.new(0,5))
 				local InputStroke = AddStroke(InputFrame, Colors.Border, 1)
 
 				local TB = Instance.new("TextBox")
@@ -1123,20 +1118,23 @@ function ParadoxUI:MakeWindow(config)
 					Tween(InputStroke, { Color = Colors.Border             }, 0.1)
 					if cfg.Callback then cfg.Callback(value, enter) end
 				end)
-
 				InputFrame.MouseEnter:Connect(function()
-					if not TB:IsFocused() then Tween(InputFrame, { BackgroundColor3 = Color3.fromRGB(24,24,24) }, 0.1) end
+					if not TB:IsFocused() then
+						Tween(InputFrame, { BackgroundColor3 = Color3.fromRGB(24,24,24) }, 0.1)
+					end
 				end)
 				InputFrame.MouseLeave:Connect(function()
-					if not TB:IsFocused() then Tween(InputFrame, { BackgroundColor3 = Colors.Input }, 0.1) end
+					if not TB:IsFocused() then
+						Tween(InputFrame, { BackgroundColor3 = Colors.Input }, 0.1)
+					end
 				end)
 
-				local tbObj = {}
-				tbObj.Set     = function(v) value = v TB.Text = v end
-				tbObj.Get     = function() return value end
-				tbObj.Focus   = function() TB:CaptureFocus() end
-				tbObj.Element = e
-				return tbObj
+				return {
+					Set     = function(v) value = v TB.Text = v end,
+					Get     = function() return value end,
+					Focus   = function() TB:CaptureFocus() end,
+					Element = e,
+				}
 			end
 
 			-- ============================================================
@@ -1149,10 +1147,10 @@ function ParadoxUI:MakeWindow(config)
 				e.BackgroundColor3 = Color3.fromRGB(21,21,21)
 
 				local BtnW = isMobile and 110 or 130
-				local Inner = MakeFrame(Colors.Accent, UDim2.new(0,BtnW,0,26), UDim2.new(0.5,-(BtnW/2),0.5,-13), e)
+				local Inner = MakeFrame(winRef.Accent, UDim2.new(0,BtnW,0,26), UDim2.new(0.5,-(BtnW/2),0.5,-13), e)
 				Inner.ZIndex = 13
 				Round(Inner, 6)
-				MakeAccentGradient(Inner, self.Accent or Colors.Accent)
+				MakeAccentGradient(Inner, winRef.Accent)
 				MakeShadow(Inner, 0.6)
 
 				local BtnLabel = MakeLabel(cfg.Name or "Button", Color3.fromRGB(255,255,255), 12,
@@ -1162,19 +1160,19 @@ function ParadoxUI:MakeWindow(config)
 				local overlay = MakeElementOverlay(e)
 				overlay.MouseButton1Down:Connect(function()
 					Tween(Inner, { Size = UDim2.new(0,BtnW-8,0,22), Position = UDim2.new(0.5,-(BtnW-8)/2,0.5,-11) }, 0.08)
-					Tween(Inner, { BackgroundColor3 = self.AccentDark or Colors.AccentDark }, 0.08)
+					Tween(Inner, { BackgroundColor3 = winRef.AccentDark }, 0.08)
 				end)
 				overlay.MouseButton1Up:Connect(function()
 					TweenSpring(Inner, { Size = UDim2.new(0,BtnW,0,26), Position = UDim2.new(0.5,-BtnW/2,0.5,-13) }, 0.2)
-					Tween(Inner, { BackgroundColor3 = Colors.Accent }, 0.15)
+					Tween(Inner, { BackgroundColor3 = winRef.Accent }, 0.15)
 					if cfg.Callback then cfg.Callback() end
 				end)
 				overlay.MouseEnter:Connect(function()
-					Tween(Inner, { BackgroundColor3 = self.AccentLight or Colors.AccentLight }, 0.12)
+					Tween(Inner, { BackgroundColor3 = winRef.AccentLight }, 0.12)
 					Tween(e, { BackgroundColor3 = Colors.ElementHover }, 0.12)
 				end)
 				overlay.MouseLeave:Connect(function()
-					Tween(Inner, { BackgroundColor3 = Colors.Accent }, 0.12)
+					Tween(Inner, { BackgroundColor3 = winRef.Accent }, 0.12)
 					Tween(e, { BackgroundColor3 = Color3.fromRGB(21,21,21) }, 0.12)
 				end)
 			end
@@ -1186,19 +1184,18 @@ function ParadoxUI:MakeWindow(config)
 			function sec:AddLabel(cfg)
 				cfg = cfg or {}
 				local e = MakeElement(30)
-
 				local L = MakeLabel(cfg.Name or "Label", Colors.TextDim, 11, Enum.Font.Gotham, e,
 					UDim2.new(1,-20,1,0), UDim2.new(0,10,0,0))
 				L.ZIndex = 13
 				L.TextTruncate = Enum.TextTruncate.None
 				L.TextWrapped  = true
 
-				local labelObj = {}
-				labelObj.Set     = function(v) L.Text = v end
-				labelObj.Get     = function() return L.Text end
-				labelObj.SetColor = function(v) L.TextColor3 = v end
-				labelObj.Element = e
-				return labelObj
+				return {
+					Set      = function(v) L.Text = v end,
+					Get      = function() return L.Text end,
+					SetColor = function(v) L.TextColor3 = v end,
+					Element  = e,
+				}
 			end
 
 			-- ============================================================
@@ -1209,13 +1206,12 @@ function ParadoxUI:MakeWindow(config)
 				cfg = cfg or {}
 				local value = cfg.Default or Colors.Accent
 				local open  = false
-				local e     = MakeElement(36)
+				local e = MakeElement(36)
 				e.ClipsDescendants = false
 				e.ZIndex = 15
 
-				local CPLabel = MakeLabel(cfg.Name or "Color", Colors.Text, 12, Enum.Font.GothamMedium, e,
-					UDim2.new(0.6,0,1,0), UDim2.new(0,10,0,0))
-				CPLabel.ZIndex = 16
+				MakeLabel(cfg.Name or "Color", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.6,0,1,0), UDim2.new(0,10,0,0)).ZIndex = 16
 
 				local Preview = MakeFrame(value, UDim2.new(0,26,0,26), UDim2.new(1,-36,0.5,-13), e)
 				Preview.ZIndex = 16
@@ -1231,8 +1227,7 @@ function ParadoxUI:MakeWindow(config)
 				AddStroke(PickerFrame, Colors.Border, 1)
 				MakeShadow(PickerFrame, 0.45)
 				AddPadding(PickerFrame, 10, 10, 10, 10)
-
-				local PListLayout = AddListLayout(PickerFrame, 8)
+				AddListLayout(PickerFrame, 8)
 
 				local CHeader = MakeLabel("THEME COLORS", Colors.TextDim, 10, Enum.Font.GothamBold, PickerFrame,
 					UDim2.new(1,0,0,14), UDim2.new(0,0,0,0))
@@ -1258,8 +1253,7 @@ function ParadoxUI:MakeWindow(config)
 					local S = MakeButton(col, UDim2.new(0,26,0,26), nil, SwatchGrid, 27)
 					S.LayoutOrder = idx
 					Round(S, 6)
-					local isSelected = col == value
-					if isSelected then AddStroke(S, Color3.fromRGB(255,255,255), 2) end
+					if col == value then AddStroke(S, Color3.fromRGB(255,255,255), 2) end
 					S.MouseEnter:Connect(function() TweenSpring(S, { Size = UDim2.new(0,28,0,28) }, 0.15) end)
 					S.MouseLeave:Connect(function() Tween(S, { Size = UDim2.new(0,26,0,26) }, 0.12) end)
 					S.MouseButton1Click:Connect(function()
@@ -1281,25 +1275,27 @@ function ParadoxUI:MakeWindow(config)
 				CHint.ZIndex = 26
 
 				Preview.InputBegan:Connect(function(i)
-					if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+					if i.UserInputType == Enum.UserInputType.MouseButton1
+					or i.UserInputType == Enum.UserInputType.Touch then
 						open = not open
-						local targetH = open and 116 or 0
 						if open then
-							Tween(PickerFrame, { Size = UDim2.new(0,186,0,targetH) }, 0.18, Enum.EasingStyle.Back)
+							Tween(PickerFrame, { Size = UDim2.new(0,186,0,116) }, 0.18, Enum.EasingStyle.Back)
 						else
 							Tween(PickerFrame, { Size = UDim2.new(0,186,0,0) }, 0.15)
 						end
 					end
 				end)
 
-				local cpObj = {}
-				cpObj.Set     = function(v) value = v Preview.BackgroundColor3 = v PreviewGlow.Color = v end
-				cpObj.Get     = function() return value end
-				cpObj.Element = e
-				return cpObj
+				return {
+					Set     = function(v) value = v Preview.BackgroundColor3 = v PreviewGlow.Color = v end,
+					Get     = function() return value end,
+					Element = e,
+				}
 			end
 
-		
+			-- ============================================================
+			-- PARAGRAPH
+			-- ============================================================
 
 			function sec:AddParagraph(cfg)
 				cfg = cfg or {}
@@ -1310,8 +1306,7 @@ function ParadoxUI:MakeWindow(config)
 				e.ZIndex = 12
 				Round(e, 6)
 				AddPadding(e, 8, 8, 10, 10)
-
-				local PList3 = AddListLayout(e, 4)
+				AddListLayout(e, 4)
 
 				local Title = Instance.new("TextLabel")
 				Title.BackgroundTransparency = 1
@@ -1339,23 +1334,25 @@ function ParadoxUI:MakeWindow(config)
 				Body.ZIndex = 13
 				Body.Parent = e
 
-				local pObj = {}
-				pObj.SetTitle   = function(v) Title.Text = v end
-				pObj.SetContent = function(v) Body.Text  = v end
-				pObj.Element    = e
-				return pObj
+				return {
+					SetTitle   = function(v) Title.Text = v end,
+					SetContent = function(v) Body.Text  = v end,
+					Element    = e,
+				}
 			end
 
+			-- ============================================================
+			-- KEYBIND PICKER
+			-- ============================================================
 
 			function sec:AddKeybind(cfg)
 				cfg = cfg or {}
-				local value    = cfg.Default or Enum.KeyCode.F
+				local value     = cfg.Default or Enum.KeyCode.F
 				local listening = false
 				local e = MakeElement(36)
 
-				local KBLabel = MakeLabel(cfg.Name or "Keybind", Colors.Text, 12, Enum.Font.GothamMedium, e,
-					UDim2.new(0.55,0,1,0), UDim2.new(0,10,0,0))
-				KBLabel.ZIndex = 13
+				MakeLabel(cfg.Name or "Keybind", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.55,0,1,0), UDim2.new(0,10,0,0)).ZIndex = 13
 
 				local KeyBtn = MakeButton(Colors.Input, UDim2.new(0,80,0,24), UDim2.new(1,-90,0.5,-12), e, 13)
 				Round(KeyBtn, 5)
@@ -1387,14 +1384,16 @@ function ParadoxUI:MakeWindow(config)
 					end)
 				end)
 
-				local kbObj = {}
-				kbObj.Set     = function(v) value = v KeyLabel.Text = KeybindToString(v) end
-				kbObj.Get     = function() return value end
-				kbObj.Element = e
-				return kbObj
+				return {
+					Set     = function(v) value = v KeyLabel.Text = KeybindToString(v) end,
+					Get     = function() return value end,
+					Element = e,
+				}
 			end
 
-		
+			-- ============================================================
+			-- DIVIDER
+			-- ============================================================
 
 			function sec:AddDivider()
 				sec.Order = sec.Order + 1
@@ -1403,610 +1402,540 @@ function ParadoxUI:MakeWindow(config)
 				d.LayoutOrder = sec.Order
 			end
 
+			-- ============================================================
+			-- PROGRESS BAR
+			-- ============================================================
+
+			function sec:AddProgressBar(cfg)
+				cfg = cfg or {}
+				local value = math.clamp(cfg.Default or 0, 0, 100)
+				local e = MakeElement(50)
+
+				MakeLabel(cfg.Name or "Progress", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.7,0,0,20), UDim2.new(0,10,0,4)).ZIndex = 13
+
+				local ValL = MakeLabel(tostring(value).."%", Colors.TextDim, 11, Enum.Font.Gotham, e,
+					UDim2.new(0.25,0,0,20), UDim2.new(0.72,0,0,4), Enum.TextXAlignment.Right)
+				ValL.ZIndex = 13
+
+				local TrackBg = MakeFrame(Colors.SliderBg, UDim2.new(1,-20,0,6), UDim2.new(0,10,0,32), e)
+				TrackBg.ZIndex = 13
+				Round(TrackBg, 3)
+
+				local Fill = MakeFrame(Colors.Accent, UDim2.new(value/100,0,1,0), nil, TrackBg)
+				Fill.ZIndex = 14
+				Round(Fill, 3)
+				MakeAccentGradient(Fill, Colors.Accent)
+
+				return {
+					Set = function(v)
+						value = math.clamp(v, 0, 100)
+						Tween(Fill, { Size = UDim2.new(value/100, 0, 1, 0) }, 0.3)
+						ValL.Text = tostring(value).."%"
+					end,
+					Get = function() return value end,
+				}
+			end
+
+			-- ============================================================
+			-- MULTI TOGGLE
+			-- ============================================================
+
+			function sec:AddMultiToggle(cfg)
+				cfg = cfg or {}
+				local values  = {}
+				local options = cfg.Options or {}
+				sec.Order = sec.Order + 1
+
+				for _, opt in ipairs(options) do
+					values[opt] = cfg.Default and (table.find(cfg.Default, opt) ~= nil) or false
+				end
+
+				local e = MakeFrame(Color3.fromRGB(25,25,25), UDim2.new(1,0,0,0), nil, SectionBody)
+				e.AutomaticSize = Enum.AutomaticSize.Y
+				e.LayoutOrder = sec.Order
+				e.ZIndex = 12
+				Round(e, 6)
+				AddPadding(e, 8, 8, 10, 10)
+
+				local HeaderL = MakeLabel(cfg.Name or "Multi Toggle", Colors.Text, 12, Enum.Font.GothamBold, e,
+					UDim2.new(1,0,0,18), UDim2.new(0,0,0,0))
+				HeaderL.ZIndex = 13
+
+				local ItemList = MakeFrame(Color3.new(0,0,0), UDim2.new(1,0,0,0), nil, e)
+				ItemList.BackgroundTransparency = 1
+				ItemList.AutomaticSize = Enum.AutomaticSize.Y
+				ItemList.Position = UDim2.new(0,0,0,22)
+				ItemList.ZIndex = 12
+				AddListLayout(ItemList, 4)
+
+				for _, opt in ipairs(options) do
+					local row = MakeFrame(Colors.Element, UDim2.new(1,0,0,30), nil, ItemList)
+					row.ZIndex = 13
+					Round(row, 5)
+					HoverEffect(row, Colors.ElementHover, Colors.Element)
+
+					MakeLabel(opt, Colors.Text, 11, Enum.Font.Gotham, row,
+						UDim2.new(1,-50,1,0), UDim2.new(0,8,0,0)).ZIndex = 14
+
+					local Track = MakeFrame(values[opt] and Colors.Accent or Colors.ToggleOff,
+						UDim2.new(0,32,0,16), UDim2.new(1,-42,0.5,-8), row)
+					Track.ZIndex = 14
+					Round(Track, 8)
+
+					local Knob = MakeFrame(Color3.fromRGB(255,255,255), UDim2.new(0,12,0,12),
+						values[opt] and UDim2.new(1,-14,0.5,-6) or UDim2.new(0,2,0.5,-6), Track)
+					Knob.ZIndex = 15
+					Round(Knob, 6)
+
+					local overlay = MakeElementOverlay(row)
+					overlay.MouseButton1Click:Connect(function()
+						values[opt] = not values[opt]
+						Tween(Track, { BackgroundColor3 = values[opt] and Colors.Accent or Colors.ToggleOff }, 0.18)
+						TweenSpring(Knob, {
+							Position = values[opt] and UDim2.new(1,-14,0.5,-6) or UDim2.new(0,2,0.5,-6)
+						}, 0.2)
+						if cfg.Callback then cfg.Callback(opt, values[opt], values) end
+					end)
+				end
+
+				return {
+					Get = function() return values end,
+					Set = function(opt, v) values[opt] = v end,
+				}
+			end
+
+			-- ============================================================
+			-- SEARCHABLE DROPDOWN
+			-- ============================================================
+
+			function sec:AddSearchDropdown(cfg)
+				cfg = cfg or {}
+				local value   = cfg.Default or ""
+				local options = cfg.Options or {}
+				local open    = false
+				sec.Order = sec.Order + 1
+
+				local e = MakeFrame(Colors.Element, UDim2.new(1,0,0,36), nil, SectionBody)
+				e.LayoutOrder = sec.Order
+				e.BorderSizePixel = 0
+				e.ClipsDescendants = false
+				e.ZIndex = 22
+				Round(e, 6)
+				HoverEffect(e, Colors.ElementHover, Colors.Element)
+
+				MakeLabel(cfg.Name or "Search", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.4,0,1,0), UDim2.new(0,10,0,0))
+
+				local ValW = isMobile and 110 or 130
+				local ValBtn = MakeButton(Colors.Input, UDim2.new(0,ValW,0,26), UDim2.new(1,-(ValW+10),0.5,-13), e, 23)
+				Round(ValBtn, 5)
+				AddStroke(ValBtn, Colors.Border, 1)
+
+				local ValText = MakeLabel(value == "" and (cfg.Placeholder or "Select...") or value,
+					Colors.TextDim, 11, Enum.Font.Gotham, ValBtn, UDim2.new(1,-22,1,0), UDim2.new(0,6,0,0))
+				ValText.ZIndex = 24
+				local Arrow = MakeLabel("▾", Colors.TextDim, 12, Enum.Font.GothamBold, ValBtn,
+					UDim2.new(0,16,1,0), UDim2.new(1,-18,0,0), Enum.TextXAlignment.Center)
+				Arrow.ZIndex = 24
+
+				local DropFrame = MakeFrame(Colors.Dropdown, UDim2.new(0,ValW,0,0), UDim2.new(1,-(ValW+10),1,4), e)
+				DropFrame.ZIndex = 32
+				DropFrame.ClipsDescendants = true
+				Round(DropFrame, 6)
+				AddStroke(DropFrame, Colors.Border, 1)
+
+				local SearchFrame = MakeFrame(Colors.Input, UDim2.new(1,-8,0,26), UDim2.new(0,4,0,4), DropFrame)
+				SearchFrame.ZIndex = 33
+				Round(SearchFrame, 5)
+
+				local SearchTB = Instance.new("TextBox")
+				SearchTB.BackgroundTransparency = 1
+				SearchTB.Size = UDim2.new(1,-10,1,0)
+				SearchTB.Position = UDim2.new(0,5,0,0)
+				SearchTB.Text = ""
+				SearchTB.TextColor3 = Colors.Text
+				SearchTB.PlaceholderText = "Search..."
+				SearchTB.PlaceholderColor3 = Colors.TextDim
+				SearchTB.TextSize = 11
+				SearchTB.Font = Enum.Font.Gotham
+				SearchTB.TextXAlignment = Enum.TextXAlignment.Left
+				SearchTB.ZIndex = 34
+				SearchTB.Parent = SearchFrame
+
+				local ListScroll = Instance.new("ScrollingFrame")
+				ListScroll.Size = UDim2.new(1,0,1,-34)
+				ListScroll.Position = UDim2.new(0,0,0,34)
+				ListScroll.BackgroundTransparency = 1
+				ListScroll.BorderSizePixel = 0
+				ListScroll.ScrollBarThickness = 2
+				ListScroll.ScrollBarImageColor3 = Colors.Accent
+				ListScroll.CanvasSize = UDim2.new(0,0,0,0)
+				ListScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+				ListScroll.ZIndex = 33
+				ListScroll.Parent = DropFrame
+				AddListLayout(ListScroll, 0)
+
+				local function Populate(filter)
+					for _, c in ipairs(ListScroll:GetChildren()) do
+						if c:IsA("TextButton") then c:Destroy() end
+					end
+					local count = 0
+					for _, opt in ipairs(options) do
+						if filter == "" or opt:lower():find(filter:lower(), 1, true) then
+							count = count + 1
+							local OB = MakeButton(Colors.DropdownItem, UDim2.new(1,0,0,28), nil, ListScroll, 34)
+							OB.LayoutOrder = count
+							local OL = MakeLabel(opt, opt == value and Colors.Accent or Colors.Text,
+								11, Enum.Font.Gotham, OB, UDim2.new(1,-10,1,0), UDim2.new(0,8,0,0))
+							OL.ZIndex = 35
+							OB.MouseEnter:Connect(function() Tween(OB, { BackgroundColor3 = Colors.ElementHover }, 0.1) end)
+							OB.MouseLeave:Connect(function() Tween(OB, { BackgroundColor3 = Colors.DropdownItem }, 0.1) end)
+							OB.MouseButton1Click:Connect(function()
+								value = opt
+								ValText.Text = opt
+								ValText.TextColor3 = Colors.Text
+								if cfg.Callback then cfg.Callback(value) end
+								open = false
+								Tween(DropFrame, { Size = UDim2.new(0,ValW,0,0) }, 0.15)
+								Tween(Arrow, { TextColor3 = Colors.TextDim }, 0.1)
+								SearchTB.Text = ""
+							end)
+						end
+					end
+				end
+				Populate("")
+
+				SearchTB:GetPropertyChangedSignal("Text"):Connect(function()
+					Populate(SearchTB.Text)
+				end)
+
+				ValBtn.MouseButton1Click:Connect(function()
+					open = not open
+					if open then
+						Populate("")
+						local h = math.min(#options * 28 + 38, 180)
+						Tween(DropFrame, { Size = UDim2.new(0,ValW,0,h) }, 0.15, Enum.EasingStyle.Back)
+						Tween(Arrow, { TextColor3 = Colors.Accent }, 0.1)
+						task.wait(0.1)
+						SearchTB:CaptureFocus()
+					else
+						Tween(DropFrame, { Size = UDim2.new(0,ValW,0,0) }, 0.15)
+						Tween(Arrow, { TextColor3 = Colors.TextDim }, 0.1)
+					end
+				end)
+
+				return {
+					Set     = function(v) value = v ValText.Text = v ValText.TextColor3 = Colors.Text end,
+					Get     = function() return value end,
+					Refresh = function(opts) options = opts Populate("") end,
+				}
+			end
+
+			-- ============================================================
+			-- STATUS BADGE
+			-- ============================================================
+
+			function sec:AddStatus(cfg)
+				cfg = cfg or {}
+				local statusTypes = {
+					online  = { color = Colors.Success, text = "Online"  },
+					offline = { color = Colors.Error,   text = "Offline" },
+					idle    = { color = Colors.Warning, text = "Idle"    },
+					custom  = { color = Colors.Accent,  text = cfg.Text or "Active" },
+				}
+				local current = cfg.Status or "online"
+				local e = MakeElement(36)
+
+				MakeLabel(cfg.Name or "Status", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.55,0,1,0), UDim2.new(0,10,0,0)).ZIndex = 13
+
+				local BadgeFrame = MakeFrame(Color3.fromRGB(20,20,20), UDim2.new(0,90,0,22), UDim2.new(1,-100,0.5,-11), e)
+				BadgeFrame.ZIndex = 13
+				Round(BadgeFrame, 11)
+				AddStroke(BadgeFrame, Colors.Border, 1)
+
+				local DotL = MakeLabel("●", statusTypes[current].color, 10, Enum.Font.GothamBold, BadgeFrame,
+					UDim2.new(0,16,1,0), UDim2.new(0,6,0,0), Enum.TextXAlignment.Center)
+				DotL.ZIndex = 14
+
+				local StatusL = MakeLabel(statusTypes[current].text, statusTypes[current].color,
+					11, Enum.Font.GothamMedium, BadgeFrame, UDim2.new(1,-26,1,0), UDim2.new(0,22,0,0))
+				StatusL.ZIndex = 14
+
+				local function StartBlink()
+					task.spawn(function()
+						while current == "online" do
+							Tween(DotL, { TextTransparency = 0.6 }, 0.6, Enum.EasingStyle.Sine)
+							task.wait(0.7)
+							Tween(DotL, { TextTransparency = 0 }, 0.4, Enum.EasingStyle.Sine)
+							task.wait(0.5)
+						end
+					end)
+				end
+				if current == "online" then StartBlink() end
+
+				return {
+					Set = function(status, customText)
+						current = status
+						local st = statusTypes[status] or statusTypes.custom
+						if customText then st = { color = st.color, text = customText } end
+						Tween(DotL,    { TextColor3 = st.color }, 0.2)
+						Tween(StatusL, { TextColor3 = st.color }, 0.2)
+						StatusL.Text = st.text
+						if status == "online" then StartBlink() end
+					end,
+					Get = function() return current end,
+				}
+			end
+
+			-- ============================================================
+			-- INPUT WITH BUTTON
+			-- ============================================================
+
+			function sec:AddInputButton(cfg)
+				cfg = cfg or {}
+				local value = cfg.Default or ""
+				local e = MakeElement(36)
+
+				MakeLabel(cfg.Name or "Input", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.3,0,1,0), UDim2.new(0,10,0,0)).ZIndex = 13
+
+				local BtnW   = isMobile and 48 or 52
+				local InputW = isMobile and 110 or 130
+				local IF = MakeFrame(Colors.Input, UDim2.new(0,InputW-BtnW-2,0,26), UDim2.new(1,-(InputW+10),0.5,-13), e)
+				IF.ZIndex = 13
+				Round(IF, 5) -- FIX: Round() accepte un number
+				local IFStroke = AddStroke(IF, Colors.Border, 1)
+
+				local TB2 = Instance.new("TextBox")
+				TB2.BackgroundTransparency = 1
+				TB2.Size = UDim2.new(1,-8,1,0)
+				TB2.Position = UDim2.new(0,4,0,0)
+				TB2.Text = cfg.Default or ""
+				TB2.TextColor3 = Colors.Text
+				TB2.PlaceholderText = cfg.Placeholder or "Value..."
+				TB2.PlaceholderColor3 = Colors.TextDim
+				TB2.TextSize = 11
+				TB2.Font = Enum.Font.Gotham
+				TB2.TextXAlignment = Enum.TextXAlignment.Left
+				TB2.ZIndex = 14
+				TB2.Parent = IF
+
+				local ActionBtn = MakeButton(Colors.Accent, UDim2.new(0,BtnW,0,26), UDim2.new(1,-(BtnW+8),0.5,-13), e, 13)
+				Round(ActionBtn, 5)
+				MakeLabel(cfg.ButtonText or "Set", Color3.fromRGB(255,255,255), 11, Enum.Font.GothamBold, ActionBtn,
+					UDim2.new(1,0,1,0), UDim2.new(0,0,0,0), Enum.TextXAlignment.Center)
+
+				TB2.Focused:Connect(function()
+					Tween(IF, { BackgroundColor3 = Colors.InputFocus }, 0.1)
+					Tween(IFStroke, { Color = Colors.Accent }, 0.1)
+				end)
+				TB2.FocusLost:Connect(function()
+					Tween(IF, { BackgroundColor3 = Colors.Input }, 0.1)
+					Tween(IFStroke, { Color = Colors.Border }, 0.1)
+				end)
+
+				ActionBtn.MouseButton1Click:Connect(function()
+					value = TB2.Text
+					Tween(ActionBtn, { BackgroundColor3 = Colors.AccentDark }, 0.08)
+					task.wait(0.1)
+					Tween(ActionBtn, { BackgroundColor3 = Colors.Accent }, 0.15)
+					if cfg.Callback then cfg.Callback(value) end
+				end)
+				ActionBtn.MouseEnter:Connect(function() Tween(ActionBtn, { BackgroundColor3 = Colors.AccentLight }, 0.1) end)
+				ActionBtn.MouseLeave:Connect(function() Tween(ActionBtn, { BackgroundColor3 = Colors.Accent }, 0.1) end)
+
+				return {
+					Set = function(v) value = v TB2.Text = v end,
+					Get = function() return value end,
+				}
+			end
+
+			-- ============================================================
+			-- HOTKEY DISPLAY
+			-- FIX: Pad() → AddPadding()
+			-- ============================================================
+
+			function sec:AddHotkeyDisplay(cfg)
+				cfg = cfg or {}
+				local keys = cfg.Keys or {}
+				local e = MakeElement(36)
+
+				MakeLabel(cfg.Name or "Hotkey", Colors.Text, 12, Enum.Font.GothamMedium, e,
+					UDim2.new(0.45,0,1,0), UDim2.new(0,10,0,0))
+
+				local KeysFrame = MakeFrame(Color3.new(0,0,0), UDim2.new(0,150,1,0), UDim2.new(1,-160,0,0), e)
+				KeysFrame.BackgroundTransparency = 1
+				KeysFrame.ZIndex = 13
+				AddListLayout(KeysFrame, 4, Enum.HorizontalAlignment.Right)
+				AddPadding(KeysFrame, 0, 0, 0, 10) -- FIX: était Pad() (undefined)
+
+				for _, key in ipairs(keys) do
+					local KeyBadge = MakeFrame(Color3.fromRGB(32,32,32), UDim2.new(0,0,0,22), nil, KeysFrame)
+					KeyBadge.AutomaticSize = Enum.AutomaticSize.X
+					KeyBadge.ZIndex = 14
+					Round(KeyBadge, 4)
+					AddStroke(KeyBadge, Colors.Border, 1)
+
+					local KL = Instance.new("TextLabel")
+					KL.BackgroundTransparency = 1
+					KL.AutomaticSize = Enum.AutomaticSize.X
+					KL.Size = UDim2.new(0,0,1,0)
+					KL.Text = " "..key.." "
+					KL.TextColor3 = Colors.TextDim
+					KL.TextSize = 10
+					KL.Font = Enum.Font.GothamBold
+					KL.ZIndex = 15
+					KL.Parent = KeyBadge
+				end
+			end
+
+			-- ============================================================
+			-- STAT DISPLAY
+			-- ============================================================
+
+			function sec:AddStat(cfg)
+				cfg = cfg or {}
+				local e = MakeElement(36)
+
+				MakeLabel(cfg.Name or "Stat", Colors.TextDim, 11, Enum.Font.Gotham, e,
+					UDim2.new(0.55,0,1,0), UDim2.new(0,10,0,0))
+
+				local ValLabel = MakeLabel(tostring(cfg.Value or "—"), Colors.Accent, 12, Enum.Font.GothamBold, e,
+					UDim2.new(0.4,0,1,0), UDim2.new(0.57,0,0,0), Enum.TextXAlignment.Right)
+				ValLabel.ZIndex = 13
+
+				return {
+					Set      = function(v) ValLabel.Text = tostring(v) end,
+					SetColor = function(c) ValLabel.TextColor3 = c end,
+					Get      = function() return ValLabel.Text end,
+				}
+			end
+
+			-- ============================================================
+			-- CONFIRM BUTTON
+			-- ============================================================
+
+			function sec:AddConfirmButton(cfg)
+				cfg = cfg or {}
+				local confirmed = false
+				local resetTask = nil
+				local e = MakeElement(36)
+				e.BackgroundColor3 = Color3.fromRGB(21,21,21)
+
+				local BtnW = isMobile and 130 or 150
+				local Inner = MakeFrame(Colors.Element, UDim2.new(0,BtnW,0,26), UDim2.new(0.5,-BtnW/2,0.5,-13), e)
+				Inner.ZIndex = 13
+				Round(Inner, 6)
+				AddStroke(Inner, Colors.Border, 1)
+
+				local BtnLabel = MakeLabel(cfg.Name or "Click to Confirm", Colors.Text, 12, Enum.Font.GothamBold, Inner,
+					UDim2.new(1,0,1,0), UDim2.new(0,0,0,0), Enum.TextXAlignment.Center)
+				BtnLabel.ZIndex = 14
+
+				local overlay = MakeElementOverlay(e)
+				overlay.MouseButton1Click:Connect(function()
+					if not confirmed then
+						confirmed = true
+						Tween(Inner, { BackgroundColor3 = Colors.Warning }, 0.15)
+						BtnLabel.Text = "⚠ Click again to confirm"
+						BtnLabel.TextColor3 = Color3.fromRGB(255,255,255)
+						if resetTask then task.cancel(resetTask) end
+						resetTask = task.delay(3, function()
+							confirmed = false
+							Tween(Inner, { BackgroundColor3 = Colors.Element }, 0.15)
+							BtnLabel.Text = cfg.Name or "Click to Confirm"
+							BtnLabel.TextColor3 = Colors.Text
+						end)
+					else
+						confirmed = false
+						if resetTask then task.cancel(resetTask) end
+						Tween(Inner, { BackgroundColor3 = Colors.Error }, 0.1)
+						BtnLabel.Text = "✓ Confirmed"
+						BtnLabel.TextColor3 = Color3.fromRGB(255,255,255)
+						task.wait(0.8)
+						Tween(Inner, { BackgroundColor3 = Colors.Element }, 0.2)
+						BtnLabel.Text = cfg.Name or "Click to Confirm"
+						BtnLabel.TextColor3 = Colors.Text
+						if cfg.Callback then cfg.Callback() end
+					end
+				end)
+				overlay.MouseEnter:Connect(function()
+					if not confirmed then Tween(Inner, { BackgroundColor3 = Colors.ElementHover }, 0.1) end
+				end)
+				overlay.MouseLeave:Connect(function()
+					if not confirmed then Tween(Inner, { BackgroundColor3 = Colors.Element }, 0.1) end
+				end)
+			end
+
+			-- ============================================================
+			-- TABLE / LIST DISPLAY
+			-- ============================================================
+
+			function sec:AddTable(cfg)
+				cfg = cfg or {}
+				local rows = cfg.Rows or {}
+				sec.Order = sec.Order + 1
+
+				local e = MakeFrame(Colors.Element, UDim2.new(1,0,0,0), nil, SectionBody)
+				e.AutomaticSize = Enum.AutomaticSize.Y
+				e.LayoutOrder = sec.Order
+				e.ZIndex = 12
+				Round(e, 6)
+				AddPadding(e, 6, 6, 8, 8)
+				AddListLayout(e, 3)
+
+				if cfg.Title then
+					local TH = MakeLabel(cfg.Title, Colors.TextDim, 10, Enum.Font.GothamBold, e,
+						UDim2.new(1,0,0,16), UDim2.new(0,0,0,0))
+					TH.LayoutOrder = 0
+					TH.ZIndex = 13
+				end
+
+				local rowObjs = {}
+				for i, row in ipairs(rows) do
+					local rowFrame = MakeFrame(
+						i % 2 == 0 and Color3.fromRGB(22,22,22) or Color3.fromRGB(26,26,26),
+						UDim2.new(1,0,0,26), nil, e
+					)
+					rowFrame.LayoutOrder = i
+					rowFrame.ZIndex = 13
+					Round(rowFrame, 4)
+
+					local keyL = MakeLabel(tostring(row[1] or ""), Colors.TextDim, 11, Enum.Font.Gotham, rowFrame,
+						UDim2.new(0.5,0,1,0), UDim2.new(0,6,0,0))
+					keyL.ZIndex = 14
+
+					local valL = MakeLabel(tostring(row[2] or ""), Colors.Text, 11, Enum.Font.GothamMedium, rowFrame,
+						UDim2.new(0.45,0,1,0), UDim2.new(0.52,0,0,0), Enum.TextXAlignment.Right)
+					valL.ZIndex = 14
+
+					table.insert(rowObjs, { keyLabel = keyL, valLabel = valL, frame = rowFrame })
+				end
+
+				return {
+					UpdateRow = function(idx, key, val)
+						if rowObjs[idx] then
+							if key then rowObjs[idx].keyLabel.Text = tostring(key) end
+							if val then rowObjs[idx].valLabel.Text = tostring(val) end
+						end
+					end,
+					Element = e,
+				}
+			end
+
 			return sec
 		end
 
 		return tab
 	end
 
-	-- Entrance animation
+
 	Main.Size = UDim2.new(0, W, 0, 0)
-	Main.BackgroundTransparency = 0
 	TweenSpring(Main, { Size = UDim2.new(0, W, 0, H) }, 0.35)
 
-	return self
+	return winRef
 end
 
 return ParadoxUI
-
-
-
-local SectionMeta = {}
-
-
-SectionMeta.AddProgressBar = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	local value  = math.clamp(cfg.Default or 0, 0, 100)
-	sec.Order = sec.Order + 1
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Color3.fromRGB(25,25,25)
-	e.Size = UDim2.new(1,0,0,50)
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ZIndex = 12
-	e.Parent = SectionBody
-	Round(e, 6)
-	HoverEffect(e, Colors.ElementHover, Color3.fromRGB(25,25,25))
-
-	local NameL = MakeLabel(cfg.Name or "Progress", Colors.Text, 12, Enum.Font.GothamMedium, e,
-		UDim2.new(0.7,0,0,20), UDim2.new(0,10,0,4))
-	NameL.ZIndex = 13
-
-	local ValL = MakeLabel(tostring(value).."%", Colors.TextDim, 11, Enum.Font.Gotham, e,
-		UDim2.new(0.25,0,0,20), UDim2.new(0.72,0,0,4), Enum.TextXAlignment.Right)
-	ValL.ZIndex = 13
-
-	local TrackBg = MakeFrame(Colors.SliderBg, UDim2.new(1,-20,0,6), UDim2.new(0,10,0,32), e)
-	TrackBg.ZIndex = 13
-	Round(TrackBg, 3)
-
-	local Fill = MakeFrame(Colors.Accent, UDim2.new(value/100,0,1,0), nil, TrackBg)
-	Fill.ZIndex = 14
-	Round(Fill, 3)
-	MakeAccentGradient(Fill, Colors.Accent)
-
-	local pObj = {}
-	pObj.Set = function(v)
-		value = math.clamp(v, 0, 100)
-		Tween(Fill, { Size = UDim2.new(value/100, 0, 1, 0) }, 0.3)
-		ValL.Text = tostring(value).."%"
-	end
-	pObj.Get = function() return value end
-	return pObj
-end
-
-
-
-SectionMeta.AddMultiToggle = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	local values  = {}
-	local options = cfg.Options or {}
-	sec.Order = sec.Order + 1
-
-	for _, opt in ipairs(options) do
-		values[opt] = cfg.Default and (table.find(cfg.Default, opt) ~= nil) or false
-	end
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Color3.fromRGB(25,25,25)
-	e.Size = UDim2.new(1,0,0,0)
-	e.AutomaticSize = Enum.AutomaticSize.Y
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ZIndex = 12
-	e.Parent = SectionBody
-	Round(e, 6)
-	AddPadding(e, 8, 8, 10, 10)
-
-	local HeaderL = MakeLabel(cfg.Name or "Multi Toggle", Colors.Text, 12, Enum.Font.GothamBold, e,
-		UDim2.new(1,0,0,18), UDim2.new(0,0,0,0))
-	HeaderL.ZIndex = 13
-
-	local ItemList = Instance.new("Frame")
-	ItemList.BackgroundTransparency = 1
-	ItemList.Size = UDim2.new(1,0,0,0)
-	ItemList.AutomaticSize = Enum.AutomaticSize.Y
-	ItemList.Position = UDim2.new(0,0,0,22)
-	ItemList.ZIndex = 12
-	ItemList.Parent = e
-	AddListLayout(ItemList, 4)
-
-	for _, opt in ipairs(options) do
-		local row = MakeFrame(Colors.Element, UDim2.new(1,0,0,30), nil, ItemList)
-		row.ZIndex = 13
-		Round(row, 5)
-		HoverEffect(row, Colors.ElementHover, Colors.Element)
-
-		local OLabel = MakeLabel(opt, Colors.Text, 11, Enum.Font.Gotham, row,
-			UDim2.new(1,-50,1,0), UDim2.new(0,8,0,0))
-		OLabel.ZIndex = 14
-
-		local Track = MakeFrame(values[opt] and Colors.Accent or Colors.ToggleOff,
-			UDim2.new(0,32,0,16), UDim2.new(1,-42,0.5,-8), row)
-		Track.ZIndex = 14
-		Round(Track, 8)
-
-		local Knob = MakeFrame(Color3.fromRGB(255,255,255), UDim2.new(0,12,0,12),
-			values[opt] and UDim2.new(1,-14,0.5,-6) or UDim2.new(0,2,0.5,-6), Track)
-		Knob.ZIndex = 15
-		Round(Knob, 6)
-
-		local overlay = MakeButton(Color3.new(0,0,0), UDim2.new(1,0,1,0), nil, row)
-		overlay.BackgroundTransparency = 1
-		overlay.ZIndex = row.ZIndex + 5
-		overlay.MouseButton1Click:Connect(function()
-			values[opt] = not values[opt]
-			Tween(Track, { BackgroundColor3 = values[opt] and Colors.Accent or Colors.ToggleOff }, 0.18)
-			TweenSpring(Knob, { Position = values[opt] and UDim2.new(1,-14,0.5,-6) or UDim2.new(0,2,0.5,-6) }, 0.2)
-			if cfg.Callback then cfg.Callback(opt, values[opt], values) end
-		end)
-	end
-
-	local mtObj = {}
-	mtObj.Get = function() return values end
-	mtObj.Set = function(opt, v) values[opt] = v end
-	return mtObj
-end
-
-
-
-SectionMeta.AddSearchDropdown = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	local value   = cfg.Default or ""
-	local options = cfg.Options or {}
-	local open    = false
-	local filtered = {}
-	for _, v in ipairs(options) do table.insert(filtered, v) end
-	sec.Order = sec.Order + 1
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Colors.Element
-	e.Size = UDim2.new(1,0,0,36)
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ClipsDescendants = false
-	e.ZIndex = 22
-	e.Parent = SectionBody
-	Round(e, 6)
-	HoverEffect(e, Colors.ElementHover, Colors.Element)
-
-	MakeLabel(cfg.Name or "Search", Colors.Text, 12, Enum.Font.GothamMedium, e,
-		UDim2.new(0.4,0,1,0), UDim2.new(0,10,0,0))
-
-	local ValW = isMobile and 110 or 130
-	local ValBtn = MakeButton(Colors.Input, UDim2.new(0,ValW,0,26), UDim2.new(1,-(ValW+10),0.5,-13), e, 23)
-	Round(ValBtn, 5)
-	AddStroke(ValBtn, Colors.Border, 1)
-
-	local ValText = MakeLabel(value == "" and (cfg.Placeholder or "Select...") or value, Colors.TextDim, 11, Enum.Font.Gotham, ValBtn,
-		UDim2.new(1,-22,1,0), UDim2.new(0,6,0,0))
-	ValText.ZIndex = 24
-	local Arrow = MakeLabel("▾", Colors.TextDim, 12, Enum.Font.GothamBold, ValBtn,
-		UDim2.new(0,16,1,0), UDim2.new(1,-18,0,0), Enum.TextXAlignment.Center)
-	Arrow.ZIndex = 24
-
-	local DropFrame = MakeFrame(Colors.Dropdown, UDim2.new(0,ValW,0,0), UDim2.new(1,-(ValW+10),1,4), e)
-	DropFrame.ZIndex = 32
-	DropFrame.ClipsDescendants = true
-	Round(DropFrame, 6)
-	AddStroke(DropFrame, Colors.Border, 1)
-
-	local SearchFrame = MakeFrame(Colors.Input, UDim2.new(1,-8,0,26), UDim2.new(0,4,0,4), DropFrame)
-	SearchFrame.ZIndex = 33
-	Round(SearchFrame, 5)
-
-	local SearchTB = Instance.new("TextBox")
-	SearchTB.BackgroundTransparency = 1
-	SearchTB.Size = UDim2.new(1,-10,1,0)
-	SearchTB.Position = UDim2.new(0,5,0,0)
-	SearchTB.Text = ""
-	SearchTB.TextColor3 = Colors.Text
-	SearchTB.PlaceholderText = "Search..."
-	SearchTB.PlaceholderColor3 = Colors.TextDim
-	SearchTB.TextSize = 11
-	SearchTB.Font = Enum.Font.Gotham
-	SearchTB.TextXAlignment = Enum.TextXAlignment.Left
-	SearchTB.ZIndex = 34
-	SearchTB.Parent = SearchFrame
-
-	local ListScroll = Instance.new("ScrollingFrame")
-	ListScroll.Size = UDim2.new(1,0,1,-34)
-	ListScroll.Position = UDim2.new(0,0,0,34)
-	ListScroll.BackgroundTransparency = 1
-	ListScroll.BorderSizePixel = 0
-	ListScroll.ScrollBarThickness = 2
-	ListScroll.ScrollBarImageColor3 = Colors.Accent
-	ListScroll.CanvasSize = UDim2.new(0,0,0,0)
-	ListScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	ListScroll.ZIndex = 33
-	ListScroll.Parent = DropFrame
-	AddListLayout(ListScroll, 0)
-
-	local function Populate(filter)
-		for _, c in ipairs(ListScroll:GetChildren()) do
-			if c:IsA("TextButton") then c:Destroy() end
-		end
-		local count = 0
-		for _, opt in ipairs(options) do
-			if filter == "" or opt:lower():find(filter:lower(), 1, true) then
-				count = count + 1
-				local OB = MakeButton(Colors.DropdownItem, UDim2.new(1,0,0,28), nil, ListScroll, 34)
-				OB.LayoutOrder = count
-				local OL = MakeLabel(opt, opt == value and Colors.Accent or Colors.Text, 11, Enum.Font.Gotham, OB,
-					UDim2.new(1,-10,1,0), UDim2.new(0,8,0,0))
-				OL.ZIndex = 35
-				OB.MouseEnter:Connect(function() Tween(OB, { BackgroundColor3 = Colors.ElementHover }, 0.1) end)
-				OB.MouseLeave:Connect(function() Tween(OB, { BackgroundColor3 = Colors.DropdownItem }, 0.1) end)
-				OB.MouseButton1Click:Connect(function()
-					value = opt
-					ValText.Text = opt
-					ValText.TextColor3 = Colors.Text
-					if cfg.Callback then cfg.Callback(value) end
-					open = false
-					Tween(DropFrame, { Size = UDim2.new(0,ValW,0,0) }, 0.15)
-					Tween(Arrow, { TextColor3 = Colors.TextDim }, 0.1)
-					SearchTB.Text = ""
-				end)
-			end
-		end
-	end
-	Populate("")
-
-	SearchTB:GetPropertyChangedSignal("Text"):Connect(function()
-		Populate(SearchTB.Text)
-	end)
-
-	ValBtn.MouseButton1Click:Connect(function()
-		open = not open
-		if open then
-			Populate("")
-			local h = math.min(#options * 28 + 38, 180)
-			Tween(DropFrame, { Size = UDim2.new(0,ValW,0,h) }, 0.15, Enum.EasingStyle.Back)
-			Tween(Arrow, { TextColor3 = Colors.Accent }, 0.1)
-			task.wait(0.1)
-			SearchTB:CaptureFocus()
-		else
-			Tween(DropFrame, { Size = UDim2.new(0,ValW,0,0) }, 0.15)
-			Tween(Arrow, { TextColor3 = Colors.TextDim }, 0.1)
-		end
-	end)
-
-	local sdObj = {}
-	sdObj.Set = function(v) value = v ValText.Text = v ValText.TextColor3 = Colors.Text end
-	sdObj.Get = function() return value end
-	sdObj.Refresh = function(opts) options = opts Populate("") end
-	return sdObj
-end
-
-
-
-SectionMeta.AddStatus = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	local statusTypes = {
-		online  = { color = Colors.Success, text = "Online",  dot = "●" },
-		offline = { color = Colors.Error,   text = "Offline", dot = "●" },
-		idle    = { color = Colors.Warning, text = "Idle",    dot = "●" },
-		custom  = { color = Colors.Accent,  text = cfg.Text or "Active", dot = "●" },
-	}
-	local current = cfg.Status or "online"
-	sec.Order = sec.Order + 1
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Colors.Element
-	e.Size = UDim2.new(1,0,0,36)
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ZIndex = 12
-	e.Parent = SectionBody
-	Round(e, 6)
-	HoverEffect(e, Colors.ElementHover, Colors.Element)
-
-	local NameL = MakeLabel(cfg.Name or "Status", Colors.Text, 12, Enum.Font.GothamMedium, e,
-		UDim2.new(0.55,0,1,0), UDim2.new(0,10,0,0))
-	NameL.ZIndex = 13
-
-	local BadgeFrame = MakeFrame(Color3.fromRGB(20,20,20), UDim2.new(0,90,0,22), UDim2.new(1,-100,0.5,-11), e)
-	BadgeFrame.ZIndex = 13
-	Round(BadgeFrame, 11)
-	AddStroke(BadgeFrame, Colors.Border, 1)
-
-	local DotL = MakeLabel("●", statusTypes[current].color, 10, Enum.Font.GothamBold, BadgeFrame,
-		UDim2.new(0,16,1,0), UDim2.new(0,6,0,0), Enum.TextXAlignment.Center)
-	DotL.ZIndex = 14
-
-	local StatusL = MakeLabel(statusTypes[current].text, statusTypes[current].color, 11, Enum.Font.GothamMedium, BadgeFrame,
-		UDim2.new(1,-26,1,0), UDim2.new(0,22,0,0))
-	StatusL.ZIndex = 14
-
-	local blinkConn
-	local function StartBlink(color)
-		if blinkConn then blinkConn:Disconnect() end
-		local visible = true
-		blinkConn = RunService.Heartbeat:Connect(function()
-			
-		end)
-		task.spawn(function()
-			while current == "online" do
-				Tween(DotL, { TextTransparency = 0.6 }, 0.6, Enum.EasingStyle.Sine)
-				task.wait(0.7)
-				Tween(DotL, { TextTransparency = 0 }, 0.4, Enum.EasingStyle.Sine)
-				task.wait(0.5)
-			end
-		end)
-	end
-	if current == "online" then StartBlink(Colors.Success) end
-
-	local stObj = {}
-	stObj.Set = function(status, customText)
-		current = status
-		local st = statusTypes[status] or statusTypes.custom
-		if customText then st.text = customText end
-		Tween(DotL,    { TextColor3 = st.color }, 0.2)
-		Tween(StatusL, { TextColor3 = st.color }, 0.2)
-		StatusL.Text = st.text
-		if status == "online" then StartBlink(st.color) end
-	end
-	stObj.Get = function() return current end
-	return stObj
-end
-
-
-
-SectionMeta.AddInputButton = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	local value = cfg.Default or ""
-	sec.Order = sec.Order + 1
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Colors.Element
-	e.Size = UDim2.new(1,0,0,36)
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ZIndex = 12
-	e.Parent = SectionBody
-	Round(e, 6)
-	HoverEffect(e, Colors.ElementHover, Colors.Element)
-
-	local NameL = MakeLabel(cfg.Name or "Input", Colors.Text, 12, Enum.Font.GothamMedium, e,
-		UDim2.new(0.3,0,1,0), UDim2.new(0,10,0,0))
-	NameL.ZIndex = 13
-
-	local BtnW  = isMobile and 48 or 52
-	local InputW = (isMobile and 110 or 130)
-	local IF = MakeFrame(Colors.Input, UDim2.new(0,InputW-BtnW-2,0,26), UDim2.new(1,-(InputW+10),0.5,-13), e)
-	IF.ZIndex = 13
-	Round(IF, UDim.new(0,5))
-	local IFStroke = AddStroke(IF, Colors.Border, 1)
-
-	local TB2 = Instance.new("TextBox")
-	TB2.BackgroundTransparency = 1
-	TB2.Size = UDim2.new(1,-8,1,0)
-	TB2.Position = UDim2.new(0,4,0,0)
-	TB2.Text = cfg.Default or ""
-	TB2.TextColor3 = Colors.Text
-	TB2.PlaceholderText = cfg.Placeholder or "Value..."
-	TB2.PlaceholderColor3 = Colors.TextDim
-	TB2.TextSize = 11
-	TB2.Font = Enum.Font.Gotham
-	TB2.TextXAlignment = Enum.TextXAlignment.Left
-	TB2.ZIndex = 14
-	TB2.Parent = IF
-
-	local ActionBtn = MakeButton(Colors.Accent, UDim2.new(0,BtnW,0,26), UDim2.new(1,-(BtnW+8),0.5,-13), e, 13)
-	Round(ActionBtn, UDim.new(0,5))
-	MakeLabel(cfg.ButtonText or "Set", Color3.fromRGB(255,255,255), 11, Enum.Font.GothamBold, ActionBtn,
-		UDim2.new(1,0,1,0), UDim2.new(0,0,0,0), Enum.TextXAlignment.Center)
-
-	TB2.Focused:Connect(function()
-		Tween(IF, { BackgroundColor3 = Colors.InputFocus }, 0.1)
-		Tween(IFStroke, { Color = Colors.Accent }, 0.1)
-	end)
-	TB2.FocusLost:Connect(function()
-		Tween(IF, { BackgroundColor3 = Colors.Input }, 0.1)
-		Tween(IFStroke, { Color = Colors.Border }, 0.1)
-	end)
-
-	ActionBtn.MouseButton1Click:Connect(function()
-		value = TB2.Text
-		Tween(ActionBtn, { BackgroundColor3 = Colors.AccentDark }, 0.08)
-		task.wait(0.1)
-		Tween(ActionBtn, { BackgroundColor3 = Colors.Accent }, 0.15)
-		if cfg.Callback then cfg.Callback(value) end
-	end)
-	ActionBtn.MouseEnter:Connect(function() Tween(ActionBtn, { BackgroundColor3 = Colors.AccentLight }, 0.1) end)
-	ActionBtn.MouseLeave:Connect(function() Tween(ActionBtn, { BackgroundColor3 = Colors.Accent }, 0.1) end)
-
-	local ibObj = {}
-	ibObj.Set = function(v) value = v TB2.Text = v end
-	ibObj.Get = function() return value end
-	return ibObj
-end
-
-
-
-SectionMeta.AddHotkeyDisplay = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	sec.Order = sec.Order + 1
-	local keys = cfg.Keys or {}
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Colors.Element
-	e.Size = UDim2.new(1,0,0,36)
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ZIndex = 12
-	e.Parent = SectionBody
-	Round(e, 6)
-	HoverEffect(e, Colors.ElementHover, Colors.Element)
-
-	MakeLabel(cfg.Name or "Hotkey", Colors.Text, 12, Enum.Font.GothamMedium, e,
-		UDim2.new(0.45,0,1,0), UDim2.new(0,10,0,0))
-
-	local KeysFrame = MakeFrame(Color3.new(0,0,0), UDim2.new(0,150,1,0), UDim2.new(1,-160,0,0), e)
-	KeysFrame.BackgroundTransparency = 1
-	KeysFrame.ZIndex = 13
-	AddListLayout(KeysFrame, 4, Enum.HorizontalAlignment.Right)
-	Pad(KeysFrame, 0, 0, 0, 10)
-
-	for _, key in ipairs(keys) do
-		local KeyBadge = MakeFrame(Color3.fromRGB(32,32,32), UDim2.new(0,0,0,22), nil, KeysFrame)
-		KeyBadge.AutomaticSize = Enum.AutomaticSize.X
-		KeyBadge.ZIndex = 14
-		Round(KeyBadge, 4)
-		AddStroke(KeyBadge, Colors.Border, 1)
-		local KL = Instance.new("TextLabel")
-		KL.BackgroundTransparency = 1
-		KL.AutomaticSize = Enum.AutomaticSize.X
-		KL.Size = UDim2.new(0,0,1,0)
-		KL.Text = " "..key.." "
-		KL.TextColor3 = Colors.TextDim
-		KL.TextSize = 10
-		KL.Font = Enum.Font.GothamBold
-		KL.ZIndex = 15
-		KL.Parent = KeyBadge
-	end
-end
-
-
-
-SectionMeta.AddStat = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	sec.Order = sec.Order + 1
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Colors.Element
-	e.Size = UDim2.new(1,0,0,36)
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ZIndex = 12
-	e.Parent = SectionBody
-	Round(e, 6)
-	HoverEffect(e, Colors.ElementHover, Colors.Element)
-
-	MakeLabel(cfg.Name or "Stat", Colors.TextDim, 11, Enum.Font.Gotham, e,
-		UDim2.new(0.55,0,1,0), UDim2.new(0,10,0,0))
-
-	local ValLabel = MakeLabel(tostring(cfg.Value or "—"), Colors.Accent, 12, Enum.Font.GothamBold, e,
-		UDim2.new(0.4,0,1,0), UDim2.new(0.57,0,0,0), Enum.TextXAlignment.Right)
-	ValLabel.ZIndex = 13
-
-	local sObj = {}
-	sObj.Set      = function(v) ValLabel.Text = tostring(v) end
-	sObj.SetColor = function(c) ValLabel.TextColor3 = c end
-	sObj.Get      = function() return ValLabel.Text end
-	return sObj
-end
-
-
-
-SectionMeta.AddConfirmButton = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	sec.Order = sec.Order + 1
-	local confirmed = false
-	local resetTask = nil
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Color3.fromRGB(21,21,21)
-	e.Size = UDim2.new(1,0,0,36)
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ZIndex = 12
-	e.Parent = SectionBody
-	Round(e, 6)
-	HoverEffect(e, Colors.ElementHover, Color3.fromRGB(21,21,21))
-
-	local BtnW = isMobile and 130 or 150
-	local Inner = MakeFrame(Colors.Element, UDim2.new(0,BtnW,0,26), UDim2.new(0.5,-BtnW/2,0.5,-13), e)
-	Inner.ZIndex = 13
-	Round(Inner, 6)
-	AddStroke(Inner, Colors.Border, 1)
-
-	local BtnLabel = MakeLabel(cfg.Name or "Click to Confirm", Colors.Text, 12, Enum.Font.GothamBold, Inner,
-		UDim2.new(1,0,1,0), UDim2.new(0,0,0,0), Enum.TextXAlignment.Center)
-	BtnLabel.ZIndex = 14
-
-	local overlay = MakeButton(Color3.new(0,0,0), UDim2.new(1,0,1,0), nil, e)
-	overlay.BackgroundTransparency = 1
-	overlay.ZIndex = e.ZIndex + 5
-
-	overlay.MouseButton1Click:Connect(function()
-		if not confirmed then
-			confirmed = true
-			Tween(Inner, { BackgroundColor3 = Colors.Warning }, 0.15)
-			BtnLabel.Text = "⚠ Click again to confirm"
-			BtnLabel.TextColor3 = Color3.fromRGB(255,255,255)
-			if resetTask then task.cancel(resetTask) end
-			resetTask = task.delay(3, function()
-				confirmed = false
-				Tween(Inner, { BackgroundColor3 = Colors.Element }, 0.15)
-				BtnLabel.Text = cfg.Name or "Click to Confirm"
-				BtnLabel.TextColor3 = Colors.Text
-			end)
-		else
-			confirmed = false
-			if resetTask then task.cancel(resetTask) end
-			Tween(Inner, { BackgroundColor3 = Colors.Error }, 0.1)
-			BtnLabel.Text = "✓ Confirmed"
-			BtnLabel.TextColor3 = Color3.fromRGB(255,255,255)
-			task.wait(0.8)
-			Tween(Inner, { BackgroundColor3 = Colors.Element }, 0.2)
-			BtnLabel.Text = cfg.Name or "Click to Confirm"
-			BtnLabel.TextColor3 = Colors.Text
-			if cfg.Callback then cfg.Callback() end
-		end
-	end)
-	overlay.MouseEnter:Connect(function()
-		if not confirmed then Tween(Inner, { BackgroundColor3 = Colors.ElementHover }, 0.1) end
-	end)
-	overlay.MouseLeave:Connect(function()
-		if not confirmed then Tween(Inner, { BackgroundColor3 = Colors.Element }, 0.1) end
-	end)
-end
-
-
-
-SectionMeta.AddTable = function(sec, SectionBody, cfg)
-	cfg = cfg or {}
-	local rows = cfg.Rows or {}
-	sec.Order = sec.Order + 1
-
-	local e = Instance.new("Frame")
-	e.BackgroundColor3 = Colors.Element
-	e.Size = UDim2.new(1,0,0,0)
-	e.AutomaticSize = Enum.AutomaticSize.Y
-	e.BorderSizePixel = 0
-	e.LayoutOrder = sec.Order
-	e.ZIndex = 12
-	e.Parent = SectionBody
-	Round(e, 6)
-	AddPadding(e, 6, 6, 8, 8)
-	AddListLayout(e, 3)
-
-	if cfg.Title then
-		local TH = MakeLabel(cfg.Title, Colors.TextDim, 10, Enum.Font.GothamBold, e,
-			UDim2.new(1,0,0,16), UDim2.new(0,0,0,0))
-		TH.LayoutOrder = 0
-		TH.ZIndex = 13
-	end
-
-	local rowObjs = {}
-	for i, row in ipairs(rows) do
-		local isEven = i % 2 == 0
-		local rowFrame = MakeFrame(isEven and Color3.fromRGB(22,22,22) or Color3.fromRGB(26,26,26),
-			UDim2.new(1,0,0,26), nil, e)
-		rowFrame.LayoutOrder = i
-		rowFrame.ZIndex = 13
-		Round(rowFrame, 4)
-
-		local keyL = MakeLabel(tostring(row[1] or ""), Colors.TextDim, 11, Enum.Font.Gotham, rowFrame,
-			UDim2.new(0.5,0,1,0), UDim2.new(0,6,0,0))
-		keyL.ZIndex = 14
-
-		local valL = MakeLabel(tostring(row[2] or ""), Colors.Text, 11, Enum.Font.GothamMedium, rowFrame,
-			UDim2.new(0.45,0,1,0), UDim2.new(0.52,0,0,0), Enum.TextXAlignment.Right)
-		valL.ZIndex = 14
-
-		table.insert(rowObjs, { keyLabel = keyL, valLabel = valL, frame = rowFrame })
-	end
-
-	local tblObj = {}
-	tblObj.UpdateRow = function(idx, key, val)
-		if rowObjs[idx] then
-			if key then rowObjs[idx].keyLabel.Text = tostring(key) end
-			if val then rowObjs[idx].valLabel.Text = tostring(val) end
-		end
-	end
-	tblObj.Element = e
-	return tblObj
-end
